@@ -1,0 +1,25 @@
+# Render の Blueprint：Web サービス（FastAPI）と Postgres をまとめて作る。
+# Render の画面で New → Blueprint からこのリポジトリを選ぶと、ここに書いたとおりに作られる。
+# main に push するたびに自動でデプロイされる。
+services:
+  - type: web
+    name: shikadoko-backend
+    runtime: python
+    plan: free
+    autoDeploy: true # main に push したら自動でデプロイする
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: API_KEY
+        generateValue: true # 端末と閲覧で使う API キー。Render が乱数で作る
+      - key: DATABASE_URL
+        fromDatabase:
+          name: shikadoko-db
+          property: connectionString
+
+databases:
+  - name: shikadoko-db
+    plan: free
