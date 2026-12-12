@@ -115,3 +115,38 @@ def test_chunked_body(client):
                     headers={"Authorization": "Bearer test-key", "Content-Type": "image/jpeg"})
     assert r.status_code == 201
     assert r.json()["image_size"] == len(JPEG)
+
+
+def test_public_sightings_hides_device_and_rounds_to_mesh(client):
+    up = {"Authorization": "Bearer test-key", "Content-Type": "image/jpeg"}
+    # 同じマス（約1km）の中の2か所と、別のマス、測位なし、シカ0の検出
+    for path in [
+        "/api/up?d=secretcam&c=2&s=0.9&la=44.10010&lo=142.30010&f=1",
+        "/api/up?d=secretcam&c=1&s=0.8&la=44.10050&lo=142.30500&f=1",
+        "/api/up?d=othercam&c=3&s=0.7&la=42.90010&lo=143.20010&f=1",
+        "/api/up?d=secretcam&c=5&s=0.9",
+        "/api/up?d=secretcam&c=0&s=0.1&la=43.0&lo=141.0&f=1",
+    ]:
+        assert client.post(path, content=JPEG, headers=up).status_code == 201
+
+    r = client.get("/api/public/sightings")  # API キーなし
+    assert r.status_code == 200
+    body = r.json()
+    text = r.text
+    assert "secretcam" not in text and "othercam" not in text and "device" not in text
+    assert "image" not in text
+    cells = {(c["lat"], c["lon"]): c for c in body["cells"]}
+    # 44.1001 / 142.3001 と 44.1005 / 142.3050 は同じ3次メッシュ（中心 44.10417, 142.30625）
+    same = cells[(44.10417, 142.30625)]
+    assert same["count"] == 3 and same["detections"] == 2
+    assert any(c["count"] == 3 and c["detections"] == 1 for c in body["cells"])
+    assert body["total"] >= 6
+    # 返す座標は必ずマスの中心（元の座標は出さない）
+    assert (44.1001, 142.3001) not in cells
+    assert r.headers["cache-control"].startswith("public")
+
+
+def test_public_sightings_days_range(client):
+    assert client.get("/api/public/sightings", params={"days": 0}).status_code == 422
+    assert client.get("/api/public/sightings", params={"days": 400}).status_code == 422
+    assert client.get("/api/public/sightings", params={"days": 7}).json()["days"] == 7

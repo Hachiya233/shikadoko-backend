@@ -2,17 +2,18 @@
 
 端末は検出のたびに、JPEG を本文にして POST /api/detections（または短い名前の POST /api/up）へ送る。
 検知データはクエリパラメータで渡す（マイコンで multipart を組み立てなくて済むように）。
-すべての API（/healthz 以外）に API キーが要る。X-API-Key ヘッダーか Authorization: Bearer で渡す
+/healthz と /api/public/sightings 以外の API に API キーが要る。X-API-Key ヘッダーか Authorization: Bearer で渡す
 （Wi-Fi モジュール GS2200M は独自のヘッダーを付けられないので、端末は Authorization を使う）。
 """
 
 import os
 import secrets
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -29,7 +30,10 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="しかどこ backend", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="しかどこ backend", version="0.2.0", lifespan=lifespan)
+
+# アプリの Web 版から公開データを読めるようにする（読み取りだけ）
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"], allow_headers=[])
 
 
 def require_api_key(
@@ -102,6 +106,74 @@ def _parse_timestamp(value: str | None) -> datetime | None:
 @app.get("/healthz")
 def healthz():
     return {"ok": True}
+
+
+# ---- 公開データ：カメラで見つけたシカを約1kmのマスにまとめたもの ----
+
+# JIS 3次メッシュ（約1km四方）。アプリの危険区域と同じマス
+MESH_LAT_DEG = 1 / 120  # 30秒
+MESH_LON_DEG = 1 / 80  # 45秒
+
+
+def mesh_cell(lat: float, lon: float) -> tuple[int, int]:
+    """緯度経度 → 3次メッシュの番号（南北・東西の通し番号）。"""
+    return int(lat // MESH_LAT_DEG), int(lon // MESH_LON_DEG)
+
+
+def mesh_center(cell: tuple[int, int]) -> tuple[float, float]:
+    iy, ix = cell
+    return round((iy + 0.5) * MESH_LAT_DEG, 5), round((ix + 0.5) * MESH_LON_DEG, 5)
+
+
+class SightingCell(BaseModel):
+    lat: float  # マスの中心
+    lon: float
+    count: int  # このマスで見つかったシカの数の合計
+    detections: int  # このマスでの検出の回数
+
+
+class SightingsOut(BaseModel):
+    days: int
+    since: datetime
+    cellSize: str
+    total: int  # シカの数の合計
+    cells: list[SightingCell]
+
+
+@app.get("/api/public/sightings", response_model=SightingsOut)
+def public_sightings(
+    response: Response,
+    session: SessionDep,
+    days: Annotated[int, Query(ge=1, le=365, description="直近何日分か")] = 90,
+):
+    """カメラで見つけたシカを、約1km四方のマス（JIS 3次メッシュ）ごとに数えたもの。API キーは要らない。
+
+    個人が特定されないよう、カメラの ID・画像・正確な時刻と位置は返さない。
+    位置はマスの中心に丸める（カメラの位置は車の位置なので、そのままだと走った道がわかる）。
+    測位できていない検出は数えない。
+    """
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    rows = session.execute(
+        select(Detection.lat, Detection.lon, Detection.count).where(
+            Detection.received_at >= since,
+            Detection.lat.is_not(None),
+            Detection.lon.is_not(None),
+            Detection.count > 0,
+        )
+    )
+    cells: dict[tuple[int, int], list[int]] = {}
+    for lat, lon, count in rows:
+        c = cells.setdefault(mesh_cell(lat, lon), [0, 0])
+        c[0] += count
+        c[1] += 1
+    out = [
+        SightingCell(lat=la, lon=lo, count=n, detections=k)
+        for cell, (n, k) in cells.items()
+        for la, lo in [mesh_center(cell)]
+    ]
+    out.sort(key=lambda c: (-c.count, c.lat, c.lon))
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return SightingsOut(days=days, since=since, cellSize="JIS 3次メッシュ（約1km）", total=sum(c.count for c in out), cells=out)
 
 
 async def _store(

@@ -18,7 +18,7 @@ Render にデプロイし、データは Render の Postgres に入れる（画�
 
 ## API
 
-`/healthz` 以外は、すべて API キーが要る（環境変数 `API_KEY` と同じ値）。`X-API-Key: <キー>` か `Authorization: Bearer <キー>` のどちらかで渡す（カメラの Wi-Fi モジュール GS2200M は独自のヘッダーを付けられないので、カメラは `Authorization` を使う）。
+`/healthz` と `/api/public/sightings` 以外は、すべて API キーが要る（環境変数 `API_KEY` と同じ値）。`X-API-Key: <キー>` か `Authorization: Bearer <キー>` のどちらかで渡す（カメラの Wi-Fi モジュール GS2200M は独自のヘッダーを付けられないので、カメラは `Authorization` を使う）。
 
 | メソッドとパス | 内容 |
 | --- | --- |
@@ -27,6 +27,7 @@ Render にデプロイし、データは Render の Postgres に入れる（画�
 | `GET /api/detections?limit=50&device_id=cam-01` | 新しい順の一覧（JSON）。`limit` は 1〜200 |
 | `GET /api/detections/{id}` | 1件（JSON） |
 | `GET /api/detections/{id}/image` | 画像（JPEG） |
+| `GET /api/public/sightings?days=90` | **公開用（API キー不要）**。カメラで見つけたシカを約1kmのマスごとに数えたもの（下記） |
 | `GET /healthz` | 動いているか（Render のヘルスチェック用） |
 
 `/docs` で Swagger UI（ブラウザで API を試せる画面）が開く。
@@ -79,6 +80,26 @@ curl -X POST "https://<サービス名>.onrender.com/api/up?d=cam01&c=2&s=0.912&
 ```
 
 本文は `Content-Length` でも chunked（GS2200M はこちら）でも受け取れる。
+
+### GET /api/public/sightings（公開用）
+
+アプリの地図のヒートマップ用。API キーなしで読める。直近 `days` 日（1〜365、既定 90）に受け取った検出を、JIS 3次メッシュ（約1km四方、アプリの危険区域と同じマス）ごとにまとめて返す。
+
+```json
+{"days":90,"since":"2026-09-13T08:00:00Z","cellSize":"JIS 3次メッシュ（約1km）","total":6,
+ "cells":[{"lat":44.10417,"lon":142.30625,"count":3,"detections":2}, ...]}
+```
+
+| 項目 | 意味 |
+| --- | --- |
+| `lat`, `lon` | マスの中心（元の座標ではない） |
+| `count` | そのマスで見つかったシカの数の合計 |
+| `detections` | そのマスでの検出の回数 |
+
+- **個人が特定されないようにしている**：カメラの ID・画像・正確な時刻と位置は返さない。カメラの位置は車の位置なので、そのまま出すと走った道や自宅がわかる。位置はマスの中心に丸める
+- 測位できていない検出と、シカの数が0の検出は数えない
+- 5分間キャッシュしてよい（`Cache-Control: public, max-age=300`）。アプリの Web 版から読めるよう、GET だけ CORS を許可している
+- カメラが1台しかない間は、マスにまとめても、そのカメラがどの辺りを走ったかはわかる（約1km単位）
 
 ### 失敗したとき
 
